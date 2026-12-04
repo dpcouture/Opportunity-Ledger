@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign in · Opportunity Ledger</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="icon" href="./icon/icon_dark.png" type="image/png">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,600;1,9..144,600&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --paper: #0f0b0b;
+      --paper-raised: #280f0f;
+      --ink: #e0e0e0;
+      --ink-soft: #c9bdbd;
+      --ink-faint: #7b6c6c;
+      --line: #2f2222;
+      --olive: #d07272;
+      --rust: #F0917A;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: 'IBM Plex Mono', monospace;
+    }
+
+    .card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--paper-raised);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 28px 26px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
+    }
+
+    h1 {
+      font-family: 'Fraunces', serif;
+      font-style: italic;
+      font-weight: 600;
+      font-size: 28px;
+      margin: 0 0 4px;
+    }
+
+    .sub {
+      font-size: 11px;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+      color: var(--ink-faint);
+      margin-bottom: 22px;
+    }
+
+    label {
+      display: block;
+      font-size: 10px;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+      color: var(--ink-faint);
+      font-weight: 600;
+      margin: 14px 0 4px;
+    }
+
+    input {
+      width: 100%;
+      font: inherit;
+      font-size: 14px;
+      color: var(--ink);
+      background: transparent;
+      border: none;
+      border-bottom: 1.5px solid var(--line);
+      padding: 6px 2px;
+      outline: none;
+      transition: border-color .15s;
+    }
+
+    input:focus {
+      border-bottom-color: var(--olive);
+    }
+
+    button {
+      width: 100%;
+      margin-top: 24px;
+      font: inherit;
+      font-weight: 600;
+      font-size: 13px;
+      letter-spacing: .03em;
+      background: var(--olive);
+      color: #10130B;
+      border: none;
+      border-radius: 8px;
+      padding: 11px;
+      cursor: pointer;
+    }
+
+    button:hover {
+      filter: brightness(1.12);
+    }
+
+    button:disabled {
+      opacity: .6;
+      cursor: default;
+    }
+
+    .err {
+      min-height: 18px;
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--rust);
+    }
+    .modes {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+
+    .modes button {
+      margin: 0;
+      width: auto;
+      padding: 9px 8px;
+      font-size: 11px;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      background: transparent;
+      color: var(--ink-soft);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+    }
+
+    .modes button:hover {
+      filter: none;
+      border-color: var(--ink-soft);
+      color: var(--ink);
+    }
+
+    .modes button[aria-selected="true"] {
+      background: rgba(208, 114, 114, .12);
+      color: var(--olive);
+      border-color: var(--olive);
+    }
+  </style>
+</head>
+<body>
+  <form class="card" id="form" autocomplete="on">
+    <h1>Opportunity Ledger</h1>
+    <div class="sub" id="sub">Sign in</div>
+
+    <div class="modes" role="tablist" aria-label="Account">
+      <button type="button" role="tab" id="tabLogin" aria-selected="true">Log in</button>
+      <button type="button" role="tab" id="tabReg" aria-selected="false">New user</button>
+    </div>
+
+    <label for="username">Username</label>
+    <input id="username" name="username" autocomplete="username" required autofocus>
+
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" required>
+
+    <div id="confirmRow" hidden>
+      <label for="confirm">Confirm password</label>
+      <input id="confirm" type="password" autocomplete="new-password">
+    </div>
+
+    <div class="err" id="err" role="alert"></div>
+    <button type="submit" id="submit">Sign in</button>
+  </form>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let mode = 'login';
+
+    function setMode(m) {
+      mode = m;
+      const reg = m === 'register';
+      $('sub').textContent = reg ? 'Create account' : 'Sign in';
+      $('submit').textContent = reg ? 'Create account' : 'Sign in';
+      $('confirmRow').hidden = !reg;
+      $('confirm').required = reg;
+      $('password').autocomplete = reg ? 'new-password' : 'current-password';
+      $('tabLogin').setAttribute('aria-selected', String(!reg));
+      $('tabReg').setAttribute('aria-selected', String(reg));
+      $('err').textContent = '';
+    }
+
+    $('tabLogin').onclick = () => setMode('login');
+    $('tabReg').onclick = () => setMode('register');
+
+    // Default to "New user" only when no accounts exist yet
+    fetch('/api/auth/status')
+      .then(r => r.json())
+      .then(s => setMode(s.hasUsers ? 'login' : 'register'))
+      .catch(() => setMode('login'));
+
+    $('form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const err = $('err');
+      err.textContent = '';
+      if (mode === 'register' && $('password').value !== $('confirm').value) {
+        err.textContent = 'Passwords do not match.';
+        return;
+      }
+      $('submit').disabled = true;
+      try {
+        const res = await fetch('/api/auth/' + mode, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: $('username').value.trim(),
+            password: $('password').value
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          location.href = '/';
+          return;
+        }
+        err.textContent = data.error || 'Something went wrong.';
+      } catch {
+        err.textContent = 'Could not reach the server.';
+      }
+      $('submit').disabled = false;
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Application Calendar</title>
+<link rel="icon" href="./icon/icon_dark.png" type="image/png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,600&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:dark;
+--bg:#0f0b0b;--surface:#280f0f;--text:#e0e0e0;--soft:#c9bdbd;--muted:#9a8c8c;--line:#2f2222;--sel:rgba(208,114,114,.14);--accent:#d07272;--today:#d07272;
+--shadow:0 1px 2px rgba(0,0,0,.45),0 8px 24px rgba(0,0,0,.4);
+--applied:#7FC4DE;--deadline:#F0917A;--target:#ffbb54;--contact:#6FDB9F;--follow:#bfb8ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.5 'IBM Plex Mono',monospace}
+button,input{font:inherit;color:inherit}
+.wrap{max-width:1400px;margin:0 auto;padding:32px clamp(12px,4vw,24px) 60px}
+h1,h2,h3,h4{font-family:'Fraunces',serif}
+header{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:24px;border-bottom:1px solid var(--line);padding-bottom:16px;position:relative}
+header::after{content:"";position:absolute;left:0;bottom:-1px;width:64px;height:1px;background:var(--accent)}
+h1{font-weight:600;font-style:italic;font-size:32px;margin:0;letter-spacing:-.01em}
+.sub{color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase;margin-top:5px}
+.head-actions{display:flex;align-items:center;gap:10px}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.bar h2{font-weight:600;font-size:22px;margin:0 8px 0 4px;min-width:170px;letter-spacing:-.01em}
+.btn{display:inline-block;font-size:11px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;text-decoration:none;color:var(--soft);background:transparent;border:1px solid var(--line);border-radius:20px;padding:7px 13px;cursor:pointer;transition:border-color .15s,color .15s}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn:focus-visible,.cell:focus-visible,.chip:focus-visible,.card:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=search]{flex:1;min-width:160px;max-width:300px;margin-left:auto;background:var(--surface);border:1px solid var(--line);border-radius:20px;padding:7px 14px}
+input[type=search]:focus{border-color:var(--accent)}
+input::placeholder{color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}
+.chip{display:flex;align-items:center;gap:7px;background:var(--surface);border:1px solid var(--line);border-radius:99px;padding:5px 12px 5px 9px;cursor:pointer;font-size:11px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:var(--soft)}
+.chip i{width:10px;height:10px;border-radius:50%;background:var(--c)}
+.chip[aria-pressed=false]{opacity:.45}
+.chip b{font-weight:600;color:var(--muted);margin-left:2px}
+.main{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:16px;align-items:start}
+.cal{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:var(--shadow)}
+.dow,.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+.dow div{padding:8px;color:var(--muted);font-weight:600;font-size:11px;letter-spacing:.06em;text-transform:uppercase;border-bottom:1px solid var(--line)}
+.cell{min-height:104px;border:0;border-right:1px solid var(--line);border-bottom:1px solid var(--line);background:transparent;text-align:left;padding:6px;cursor:pointer;display:flex;flex-direction:column;gap:3px;min-width:0}
+.cell:nth-child(7n){border-right:0}
+.cell.out{background:color-mix(in srgb,var(--bg) 55%,transparent)}
+.cell.out .n{opacity:.45}
+.cell:hover{background:rgba(208,114,114,.06)}
+.cell.sel{background:var(--sel)}
+.n{font-weight:600;font-size:13px;width:24px;height:24px;display:grid;place-items:center;border-radius:50%}
+.cell.today .n{background:var(--today);color:#10130B}
+.pill{display:block;font-size:12px;line-height:1.3;padding:2px 6px;border-radius:5px;border-left:3px solid var(--c);background:color-mix(in srgb,var(--c) 14%,transparent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill.rej{text-decoration:line-through;opacity:.6}
+.more{font-size:12px;color:var(--muted);padding-left:4px}
+.side{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px;position:sticky;top:12px;box-shadow:var(--shadow)}
+.side h3{margin:0 0 10px;font-size:17px;font-weight:600}
+.card{display:block;width:100%;text-align:left;background:none;border:0;border-left:4px solid var(--c);border-radius:4px;padding:6px 10px;margin-bottom:8px;cursor:pointer;background:color-mix(in srgb,var(--c) 9%,transparent)}
+.card:hover{background:color-mix(in srgb,var(--c) 18%,transparent)}
+.card .t{font-size:12px;color:var(--c);font-weight:700}
+.card .co{font-family:'Fraunces',serif;font-weight:600;font-size:15px}
+.card .ro{color:var(--muted);font-size:13px}
+.empty{color:var(--muted)}
+.badge{display:inline-block;font-size:12px;font-weight:600;padding:1px 8px;border-radius:99px;border:1px solid var(--line);color:var(--muted)}
+.badge.applied{color:var(--applied)}.badge.rejected{color:var(--deadline)}.badge.assesed{color:var(--follow)}.badge.planned{color:var(--target)}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--text);width:min(640px,calc(100% - 24px));max-height:86vh;padding:0}
+dialog::backdrop{background:rgba(5,10,20,.55)}
+.dh{display:flex;gap:12px;justify-content:space-between;padding:18px 20px 8px}
+.dh h4{margin:0;font-size:20px;font-weight:600;letter-spacing:-.01em}
+.db{padding:0 20px 20px;overflow:auto;max-height:calc(86vh - 80px)}
+dl{display:grid;grid-template-columns:130px 1fr;gap:6px 12px;margin:12px 0}
+dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
+a{color:var(--applied)}
+details{margin-top:8px}summary{cursor:pointer;font-weight:600}
+pre{white-space:pre-wrap;font:inherit;color:var(--muted);margin:8px 0 0}
+@media (max-width:860px){.main{grid-template-columns:1fr}.side{position:static}}
+@media (max-width:640px){
+.cell{min-height:58px;padding:4px;flex-direction:row;flex-wrap:wrap;align-content:flex-start}
+.n{width:100%;height:auto;border-radius:0;justify-content:start;display:block}
+.cell.today .n{background:none;color:var(--text);text-decoration:underline}
+.pill{width:8px;height:8px;padding:0;border:0;border-radius:50%;background:var(--c);font-size:0}.pill.rej{opacity:.35}
+.more{display:none}.dow div{padding:6px 2px;text-align:center;font-size:12px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<div><h1>Application Calendar</h1><div class="sub" id="sub"></div></div>
+<div class="head-actions"><a href="index.html" class="btn">&larr; List view</a></div>
+</header>
+<div class="bar">
+<button class="btn" id="prev" aria-label="Previous month">‹</button>
+<button class="btn" id="next" aria-label="Next month">›</button>
+<h2 id="title" aria-live="polite"></h2>
+<button class="btn" id="today">Today</button>
+<input type="search" id="q" placeholder="Search company, role or place" aria-label="Search">
+</div>
+<div class="chips" id="chips"></div>
+<div class="main">
+<div class="cal"><div class="dow" id="dow"></div><div class="grid" id="grid"></div></div>
+<aside class="side"><h3 id="sh"></h3><div id="sb"></div></aside>
+</div>
+</div>
+<dialog id="dlg"><div class="dh"><div><h4 id="d1"></h4><div id="d2"></div></div><button class="btn" id="x" aria-label="Close">Close</button></div><div class="db" id="d3"></div></dialog>
+<script>
+let DATA=/*DATA*/[];
+const TYPES={applied:{l:'Applied',c:'--applied',k:'dateApplied'},deadline:{l:'Deadline',c:'--deadline',k:'deadline'},target:{l:'Plan to apply',c:'--target',k:'targetApplyDate'},contact:{l:'Last contact',c:'--contact',k:'lastContact'},follow:{l:'Planned follow-up',c:'--follow',k:'plannedContact'}};
+const STATUS={applied:'Applied',rejected:'Rejected',assesed:'Assessed',planned:'Planned'};
+const MN=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const $=id=>document.getElementById(id);
+const key=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const parse=s=>{const[a,b,c]=s.split('-').map(Number);return new Date(a,b-1,c)};
+const nice=s=>{const d=parse(s);return DN[d.getDay()]+', '+MN[d.getMonth()]+' '+d.getDate()+', '+d.getFullYear()};
+const EV=[];
+const FIX_UTC_DATES=true; // set false to show dates exactly as stored
+function fixApplied(a){
+ const m=/^e(\d{13})/.exec(a.id||'');
+ if(!FIX_UTC_DATES||!m||!a.dateApplied||a._orig)return;
+ const made=new Date(+m[1]),utc=made.toISOString().slice(0,10),local=key(made);
+ if(a.dateApplied===utc&&utc!==local){a._orig=a.dateApplied;a.dateApplied=local}
+}
+function build(){
+ EV.length=0;
+ DATA.forEach(a=>{
+  fixApplied(a);
+  const applied=!!a.dateApplied||(a.status&&a.status!=='planned');
+  if(applied&&a.status==='planned')a.status='applied';
+  Object.entries(TYPES).forEach(([t,o])=>{
+   if(!a[o.k]||(t==='target'&&applied))return;
+   EV.push({t,date:a[o.k],a});
+  });
+ });
+}
+const todayKey=key(new Date());
+const on=new Set(Object.keys(TYPES));
+let q='',sel=todayKey,view=new Date();view.setDate(1);
+const el=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e};
+const setC=(e,t)=>e.style.setProperty('--c','var('+TYPES[t].c+')');
+function visible(){const s=q.trim().toLowerCase();return EV.filter(e=>on.has(e.t)&&(!s||[e.a.company,e.a.role,e.a.location].join(' ').toLowerCase().includes(s)))}
+function byDate(){const m={};visible().forEach(e=>(m[e.date]=m[e.date]||[]).push(e));return m}
+function chips(){const box=$('chips');box.innerHTML='';Object.entries(TYPES).forEach(([t,o])=>{const n=EV.filter(e=>e.t===t).length;const b=el('button','chip');b.type='button';b.setAttribute('aria-pressed',on.has(t));b.style.setProperty('--c','var('+o.c+')');b.append(el('i'),document.createTextNode(o.l),el('b',null,n));b.onclick=()=>{on.has(t)?on.delete(t):on.add(t);chips();render()};box.append(b)})}
+function render(){
+ const y=view.getFullYear(),m=view.getMonth();$('title').textContent=MN[m]+' '+y;
+ const first=new Date(y,m,1),start=new Date(y,m,1-first.getDay());
+ const rows=Math.ceil((first.getDay()+new Date(y,m+1,0).getDate())/7);
+ const map=byDate(),g=$('grid');g.innerHTML='';
+ for(let i=0;i<rows*7;i++){
+  const d=new Date(start.getFullYear(),start.getMonth(),start.getDate()+i),k=key(d),list=map[k]||[];
+  const c=el('button','cell'+(d.getMonth()!==m?' out':'')+(k===todayKey?' today':'')+(k===sel?' sel':''));
+  c.type='button';c.setAttribute('aria-label',nice(k)+', '+list.length+' events');
+  c.append(el('span','n',d.getDate()));
+  list.slice(0,3).forEach(e=>{const p=el('span','pill'+(e.a.status==='rejected'?' rej':''),e.a.company);p.title=TYPES[e.t].l+': '+e.a.company+' – '+e.a.role;setC(p,e.t);c.append(p)});
+  if(list.length>3)c.append(el('span','more','+'+(list.length-3)+' more'));
+  c.onclick=()=>{sel=k;if(d.getMonth()!==m){view=new Date(d.getFullYear(),d.getMonth(),1);}render()};
+  g.append(c)}
+ panel(map);
+}
+function panel(map){
+ $('sh').textContent=nice(sel);const b=$('sb');b.innerHTML='';const list=map[sel]||[];
+ if(!list.length){b.append(el('p','empty','Nothing scheduled on this day.'));return}
+ list.forEach(e=>{const c=el('button','card');c.type='button';setC(c,e.t);
+  c.append(el('div','t',TYPES[e.t].l),el('div','co',e.a.company),el('div','ro',e.a.role));c.onclick=()=>open(e);b.append(c)})}
+function open(e){
+ const a=e.a;$('d1').textContent=a.company;const s=$('d2');s.innerHTML='';s.append(el('span',null,a.role+' '),el('span','badge '+a.status,STATUS[a.status]||a.status));
+ const body=$('d3');body.innerHTML='';const dl=el('dl');
+ const add=(k,v,link)=>{if(!v)return;dl.append(el('dt',null,k));const dd=el('dd');if(link&&/^https?:\/\//i.test(v)){const x=el('a',null,'Open posting');x.href=v;x.target='_blank';x.rel='noopener noreferrer';dd.append(x)}else dd.textContent=v;dl.append(dd)};
+ Object.entries(TYPES).forEach(([t,o])=>{if(t==='target'&&(a.dateApplied||a.status!=='planned'))return;add(o.l,a[o.k]?nice(a[o.k]):'')});
+ add('Date note',a._orig?'Stored as '+nice(a._orig)+' (UTC); shown in your local time':'');
+ add('Location',a.location);add('Work mode',a.workMode);add('Pay',a.salary);add('Source',a.source);add('Link',a.link,1);
+ add('Contact',a.poc);add('Contact details',a.pocDetails);add('Notes',(a.notes||'').trim());add('Files',(a.files||[]).map(f=>f.replace(/^\d+-/,'')).join(', '));
+ body.append(dl);
+ if(a.roleDescription){const d=el('details');d.append(el('summary',null,'Job description'),el('pre',null,a.roleDescription));body.append(d)}
+ $('dlg').showModal()}
+$('x').onclick=()=>$('dlg').close();
+$('dlg').addEventListener('click',e=>{if(e.target===$('dlg'))$('dlg').close()});
+$('prev').onclick=()=>{view=new Date(view.getFullYear(),view.getMonth()-1,1);render()};
+$('next').onclick=()=>{view=new Date(view.getFullYear(),view.getMonth()+1,1);render()};
+$('today').onclick=()=>{view=new Date();view.setDate(1);sel=todayKey;render()};
+$('q').oninput=e=>{q=e.target.value;render()};
+$('dow').append(...DN.map(d=>el('div',null,d)));
+function stats(){
+ const rj=DATA.filter(a=>a.status==='rejected').length,as=DATA.filter(a=>a.status==='assesed').length;
+ $('sub').textContent=DATA.length+' applications · '+rj+' rejected · '+as+' assessed';
+}
+document.addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'||$('dlg').open)return;if(e.key==='ArrowLeft')$('prev').click();if(e.key==='ArrowRight')$('next').click()});
+function boot(){build();stats();chips();render()}
+fetch('/api/entries',{cache:'no-store'}).then(r=>{if(r.status===401){location.href='/login.html';return new Promise(()=>{})}if(!r.ok)throw new Error(r.status);return r.json()}).then(j=>{DATA=Array.isArray(j)?j:[];boot()}).catch(()=>{
+ $('sub').textContent='Could not load data from /api/entries. Make sure the server is running and open this page through it (e.g. http://localhost:3000/calendar.html), not as a local file.';
+ chips();render();
+});
+</script>
+</body>
+</html>

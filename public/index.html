@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Opportunity Ledger</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="icon" href="./icon/icon_dark.png" type="image/png">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Opportunity Ledger</h1>
+      <div class="tagline">Your personal pest to help get employment... u fatass</div>
+    </div>
+    <div class="stats" id="statsBar"></div>
+    <div class="calendar-button">
+      <a href="calendar.html" class="btn">Go to Calendar</a>
+      <span class="whoami" id="whoami"></span>
+      <button class="btn" id="logoutBtn" type="button">Log out</button>
+    </div>
+  </header>
+
+  <div class="quickadd">
+    <span class="pin">＋</span>
+    <input id="qCompany" placeholder="Company" list="companyList" autocomplete="off">
+    <datalist id="companyList"></datalist>
+    <input id="qRole" placeholder="Role (optional)" autocomplete="off">
+    <button class="addbtn secondary" id="planBtn" title="Log as planning to apply">Plan it</button>
+    <button class="addbtn" id="addBtn">Log it</button>
+  </div>
+  <!-- <div class="hint">Tip: paste "Company - Role" or "Company @ Role" into the company field &nbsp;·&nbsp; <kbd>Enter</kbd> logs as applied &nbsp;·&nbsp; use <b>Plan it</b> for internships you haven't applied to yet</div> -->
+
+  <div class="tabs" id="tabs"></div>
+
+  <div class="ledger" id="ledger"></div>
+
+  <footer>Brought to you by yours truly · Dominic Couture</footer>
+</div>
+
+<script src="script.js"></script>
+</body>
+</html>

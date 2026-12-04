@@ -1,0 +1,17 @@
+services:
+  ledger:
+    build: .
+    container_name: intern-ledger
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # Leave SESSION_SECRET empty and one is generated and stored in ./data
+      SESSION_SECRET: ${SESSION_SECRET:-}
+      # The first account can always be created; set true to let others sign up too
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+      # Set both to true when served over HTTPS through a reverse proxy
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    volumes:
+      - ./data:/data
