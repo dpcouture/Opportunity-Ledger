@@ -1,6 +1,6 @@
 # Internship Ledger
 
-A self-hosted internship application tracker with user logins, packaged as a Docker container.
+A self-hosted internship application tracker with user logins, packaged as a Docker container. Data is stored in a single SQLite database, with applications and uploaded files compressed (reversibly, with checksums).
 
 ## Run it
 
@@ -21,27 +21,46 @@ page is a normal login. Sign-ups are closed once the first account exists unless
 
 ## Where data lives
 
-Everything is in `./data` (mounted into the container at `/data`):
+Everything is in one SQLite database, `./data/ledger.db` (mounted into the container at `/data`):
 
 ```text
 data/
-├── users.json                    # usernames + bcrypt password hashes
-├── .session_secret               # auto-generated if SESSION_SECRET is not set
-└── u/<user-id>/
-    ├── entries.json              # that user's applications
-    └── files/                    # that user's uploaded resumes etc.
+├── ledger.db          # users, applications and uploaded files
+├── .session_secret    # auto-generated if SESSION_SECRET is not set
+└── legacy-json/       # only after upgrading: your old JSON files, kept until you delete them
 ```
 
-Back up the `data/` folder and you've backed up everything.
+Tables: `users`, `entries` (one row per application; `company`, `role`, `status`, `deadline` are plain
+columns, the full entry is a compressed JSON blob) and `files` (one row per upload, stored compressed).
 
-### Upgrading from the old single-user version
+**Compression is reversible.** Each blob stores its codec (Brotli or none), original size and SHA-256 of
+the original bytes. Reads decompress and verify, and refuse to serve data that fails the check. Already-compressed
+files (JPEG, PNG, DOCX, ZIP, ...) are stored as-is.
 
-Copy your old `data/` folder (with `data.json` and uploaded files) next to `docker-compose.yml`
-**before the first start**, then create your account. The first account created adopts the old
-`data.json` and uploads automatically.
+### Upgrading from the JSON version
+
+Just rebuild and start. On first start, `users.json` and `u/<id>/{entries.json,files/}` are imported into the
+database in one all-or-nothing transaction, then moved to `data/legacy-json/`. Delete that folder once you have
+checked everything. If an old file is damaged, the server refuses to start and changes nothing.
+
+The even older single-user layout (`data.json` + uploads in `data/`) is still adopted by the first account you create.
 
 On Linux the container runs as UID 1000, so if you get permission errors:
 `sudo chown -R 1000:1000 data`
+
+### Maintenance commands
+
+```bash
+docker compose exec ledger node tools/ledger-tool.js stats                     # sizes and compression savings
+docker compose exec ledger node tools/ledger-tool.js verify                    # decompress + check every checksum
+docker compose exec ledger node tools/ledger-tool.js backup /data/backups/ledger-$(date +%F).db   # safe while running
+docker compose exec ledger node tools/ledger-tool.js export-json /data/export  # everything as plain JSON + original files
+docker compose exec ledger node tools/ledger-tool.js export-entries <username> /data/entries.json
+docker compose exec -e NEW_PASSWORD='...' ledger node tools/ledger-tool.js set-password <username>
+docker compose exec ledger node tools/ledger-tool.js delete-user <username> --yes
+```
+
+Back up with the `backup` command (or by copying `data/ledger.db` while the app is stopped).
 
 ## Settings (`.env`)
 
@@ -51,6 +70,7 @@ On Linux the container runs as UID 1000, so if you get permission errors:
 | `ALLOW_SIGNUP` | `false` | Let people other than the first user register. |
 | `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS. |
 | `TRUST_PROXY` | `false` | Set `true` behind a reverse proxy (Caddy, nginx, Traefik). |
+| `SQLITE_JOURNAL_MODE` | `DELETE` | Keeps everything in the single `ledger.db` file. `WAL` is faster but adds `-wal`/`-shm` files and is unreliable on Docker Desktop bind mounts. |
 
 ## Using it outside your home network
 
@@ -59,16 +79,16 @@ then set `COOKIE_SECURE=true` and `TRUST_PROXY=true`. Without HTTPS, passwords t
 
 ## Daily digest (`supervise.py`)
 
-`supervise.py` now reads an entries file directly instead of downloading from OneDrive. Run it on the
-host (cron / systemd timer) and point it at a user's file:
+`supervise.py` reads a plain entries file. Export one from the database, then run it on the host (cron / systemd timer):
 
 ```bash
-LEDGER_ENTRIES_FILE=./data/u/<user-id>/entries.json NTFY_TOPIC=your-long-random-topic python3 supervise.py
+docker compose exec ledger node tools/ledger-tool.js export-entries <username> /data/entries-export.json
+LEDGER_ENTRIES_FILE=./data/entries-export.json NTFY_TOPIC=your-long-random-topic python3 supervise.py
 ```
 
 ## Development without Docker
 
 ```bash
 npm install
-npm start        # data goes to ./data, http://localhost:3000
+npm start        # data goes to ./data, http://localhost:3000 (needs Node 22.13+ for the built-in node:sqlite)
 ```

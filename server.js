@@ -1,12 +1,13 @@
 const express = require('express');
 const fs = require('fs');
-const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
 const multer = require('multer');
 const bcrypt = require('bcryptjs');
 const cookieSession = require('cookie-session');
 const rateLimit = require('express-rate-limit');
+const codec = require('./codec');
+const { openStore, ValidationError, SignupClosedError, UsernameTakenError, CorruptDataError } = require('./db');
 
 // ---------------------------------------------------------------------------
 // Config (all overridable with environment variables)
@@ -14,7 +15,6 @@ const rateLimit = require('express-rate-limit');
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const ALLOW_SIGNUP = process.env.ALLOW_SIGNUP !== 'false'; // open by default; set ALLOW_SIGNUP=false to lock it (first account is always allowed)
 const COOKIE_SECURE = process.env.COOKIE_SECURE === 'true'; // set true when served over HTTPS
 const TRUST_PROXY = process.env.TRUST_PROXY === 'true'; // set true behind nginx/Caddy/Traefik
@@ -36,54 +36,19 @@ function getSessionSecret() {
 }
 
 // ---------------------------------------------------------------------------
-// Small storage helpers (atomic writes so a crash can't corrupt a JSON file)
+// Storage: SQLite database in DATA_DIR/ledger.db (see db.js).
+// Entries and uploaded files are stored Brotli-compressed with a checksum (see codec.js).
+// On first start, an existing JSON data folder (users.json, u/<id>/...) is imported
+// automatically and the old files are moved to DATA_DIR/legacy-json/.
 // ---------------------------------------------------------------------------
-async function writeJsonAtomic(file, value) {
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await fsp.writeFile(tmp, JSON.stringify(value, null, 2));
-  await fsp.rename(tmp, file);
-}
-
-async function readJson(file, fallback) {
-  try {
-    return JSON.parse((await fsp.readFile(file, 'utf8')) || 'null') ?? fallback;
-  } catch (e) {
-    if (e.code === 'ENOENT') return fallback;
-    throw e;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Users
-// ---------------------------------------------------------------------------
-let users = [];
+let store;
 try {
-  users = JSON.parse(fs.readFileSync(USERS_FILE, 'utf8'));
+  store = openStore(DATA_DIR);
 } catch (e) {
-  if (e.code !== 'ENOENT') throw e;
+  console.error(e.message);
+  process.exit(1);
 }
-const saveUsers = () => writeJsonAtomic(USERS_FILE, users);
-const findByName = (name) => users.find((u) => u.username.toLowerCase() === String(name).toLowerCase());
 const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 12); // equalises timing for unknown usernames
-
-const userDir = (id) => path.join(DATA_DIR, 'u', id);
-const entriesFile = (id) => path.join(userDir(id), 'entries.json');
-const filesDir = (id) => path.join(userDir(id), 'files');
-
-// If you're upgrading from the old single-user version, the first account that
-// gets created adopts the existing data.json and uploaded files.
-async function adoptLegacyData(id) {
-  const legacy = path.join(DATA_DIR, 'data.json');
-  if (!fs.existsSync(legacy)) return;
-  await fsp.mkdir(filesDir(id), { recursive: true });
-  await fsp.rename(legacy, entriesFile(id));
-  for (const f of await fsp.readdir(DATA_DIR, { withFileTypes: true })) {
-    if (f.isFile() && /^\d+-/.test(f.name)) {
-      await fsp.rename(path.join(DATA_DIR, f.name), path.join(filesDir(id), f.name));
-    }
-  }
-  console.log(`Migrated legacy data.json and uploads to user ${id}`);
-}
 
 // ---------------------------------------------------------------------------
 // App + session
@@ -123,14 +88,14 @@ const authLimiter = rateLimit({
 // ---------------------------------------------------------------------------
 // Auth routes (public)
 // ---------------------------------------------------------------------------
-const signupOpen = () => users.length === 0 || ALLOW_SIGNUP;
+const signupOpen = () => store.countUsers() === 0 || ALLOW_SIGNUP;
 
 app.get('/api/auth/status', (req, res) => {
-  res.json({ hasUsers: users.length > 0, signupOpen: signupOpen() });
+  res.json({ hasUsers: store.countUsers() > 0, signupOpen: signupOpen() });
 });
 
 app.get('/api/auth/me', (req, res) => {
-  const u = users.find((x) => x.id === req.session?.uid);
+  const u = store.getUserById(req.session?.uid);
   if (!u) return res.status(401).json({ error: 'unauthenticated' });
   res.json({ username: u.username });
 });
@@ -144,19 +109,18 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
   if (typeof password !== 'string' || password.length < 6 || password.length > 200) {
     return res.status(400).json({ error: 'Password must be at least 6 characters.' });
   }
-  if (findByName(username)) return res.status(409).json({ error: 'That username is taken.' });
+  if (store.getUserByName(username)) return res.status(409).json({ error: 'That username is taken.' });
 
-  const user = {
-    id: crypto.randomUUID(),
-    username,
-    hash: await bcrypt.hash(password, 12),
-    createdAt: new Date().toISOString(),
-  };
-  const isFirst = users.length === 0;
-  users.push(user);
-  await saveUsers();
-  await fsp.mkdir(filesDir(user.id), { recursive: true });
-  if (isFirst) await adoptLegacyData(user.id);
+  const hash = await bcrypt.hash(password, 12);
+  let user;
+  try {
+    // The first account adopts data from the very old single-user version, if present.
+    ({ user } = store.createUser({ username, hash, allowSignup: ALLOW_SIGNUP }));
+  } catch (e) {
+    if (e instanceof SignupClosedError) return res.status(403).json({ error: 'Sign-ups are disabled.' });
+    if (e instanceof UsernameTakenError) return res.status(409).json({ error: 'That username is taken.' });
+    throw e;
+  }
 
   req.session = { uid: user.id };
   res.json({ success: true, username: user.username });
@@ -164,7 +128,7 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
 
 app.post('/api/auth/login', authLimiter, async (req, res) => {
   const { username, password } = req.body || {};
-  const user = typeof username === 'string' ? findByName(username) : null;
+  const user = typeof username === 'string' ? store.getUserByName(username) : null;
   const ok = await bcrypt.compare(typeof password === 'string' ? password : '', user ? user.hash : DUMMY_HASH);
   if (!user || !ok) return res.status(401).json({ error: 'Wrong username or password.' });
   req.session = { uid: user.id };
@@ -180,12 +144,12 @@ app.post('/api/auth/logout', (req, res) => {
 // Login page (public). Everything after this line requires a session.
 // ---------------------------------------------------------------------------
 app.get('/login.html', (req, res) => {
-  if (users.some((u) => u.id === req.session?.uid)) return res.redirect('/');
+  if (store.getUserById(req.session?.uid)) return res.redirect('/');
   res.sendFile(path.join(PUBLIC_DIR, 'login.html'));
 });
 
 function requireAuth(req, res, next) {
-  const user = users.find((u) => u.id === req.session?.uid);
+  const user = store.getUserById(req.session?.uid);
   if (user) {
     req.user = user;
     return next();
@@ -201,114 +165,111 @@ app.use(express.static(PUBLIC_DIR));
 // ---------------------------------------------------------------------------
 // Entries (per user)
 // ---------------------------------------------------------------------------
-app.get('/api/entries', async (req, res) => {
+app.get('/api/entries', (req, res) => {
   try {
-    res.json(await readJson(entriesFile(req.user.id), []));
-  } catch {
+    res.json(store.listEntries(req.user.id));
+  } catch (e) {
+    console.error('Reading entries failed:', e);
     res.status(500).send('Error reading data');
   }
 });
 
-app.post('/api/entries', async (req, res) => {
+app.post('/api/entries', (req, res) => {
   if (!Array.isArray(req.body)) return res.status(400).send('Expected an array');
   try {
-    await fsp.mkdir(userDir(req.user.id), { recursive: true });
-    await writeJsonAtomic(entriesFile(req.user.id), req.body);
+    store.replaceEntries(req.user.id, req.body);
     res.json({ success: true });
-  } catch {
+  } catch (e) {
+    if (e instanceof ValidationError) return res.status(400).send(e.message);
+    console.error('Saving entries failed:', e);
     res.status(500).send('Error saving data');
   }
 });
 
 // ---------------------------------------------------------------------------
-// Files (per user)
+// Files (per user). Stored compressed in the database; decompressed and
+// checksum-verified on every read.
 // ---------------------------------------------------------------------------
 const upload = multer({
-  storage: multer.diskStorage({
-    destination: (req, file, cb) => {
-      const dir = filesDir(req.user.id);
-      fs.mkdir(dir, { recursive: true }, (err) => cb(err, dir));
-    },
-    filename: (req, file, cb) => {
-      const safe = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-      cb(null, `${Date.now()}-${safe}`);
-    },
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
 });
 
-app.post('/api/upload', upload.single('file'), (req, res) => {
+app.post('/api/upload', upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
-  res.json({ success: true, filename: req.file.filename, url: `/data/${req.file.filename}` });
+  const packed = await codec.compressFile(req.file.buffer, req.file.originalname);
+  const filename = store.addFile(req.user.id, req.file.originalname, packed);
+  res.json({
+    success: true,
+    filename,
+    url: `/data/${filename}`,
+    size: packed.rawSize,
+    storedSize: packed.data.length,
+    compression: packed.codec,
+  });
 });
 
-app.get('/api/files', async (req, res) => {
+app.get('/api/files', (req, res) => {
   try {
-    res.json(await fsp.readdir(filesDir(req.user.id)));
+    res.json(store.listFileNames(req.user.id));
   } catch (e) {
-    if (e.code === 'ENOENT') return res.json([]);
+    console.error('Listing files failed:', e);
     res.status(500).send('Error reading files');
   }
 });
 
 // Same URL the frontend already uses for links: /data/<filename>
 // Uploads are sandboxed so an uploaded .html file can't run scripts on your origin.
-function sendUserFile(req, res, { download } = {}) {
+async function sendUserFile(req, res, { download } = {}) {
   const name = path.basename(req.params.name);
-  const filePath = path.join(filesDir(req.user.id), name);
-  if (!fs.existsSync(filePath)) return res.status(404).send('File not found');
+  const row = store.getFile(req.user.id, name);
+  if (!row) return res.status(404).send('File not found');
+  const body = await codec.decompressFile(row);
   res.set('Content-Security-Policy', 'sandbox');
-  if (download) return res.download(filePath);
-  res.sendFile(filePath);
+  res.set('Cache-Control', 'private, no-cache');
+  if (download) res.attachment(name);
+  else res.type(path.extname(name) || '.bin');
+  res.send(body);
 }
 app.get('/data/:name', (req, res) => sendUserFile(req, res));
 app.get('/api/files/:name', (req, res) => sendUserFile(req, res, { download: true }));
 
 // DELETE /api/files/:name?entryId=<entryId>
-app.delete('/api/files/:name', async (req, res) => {
+app.delete('/api/files/:name', (req, res) => {
   const name = path.basename(req.params.name);
-  const entryId = req.query.entryId;
-  const filePath = path.join(filesDir(req.user.id), name);
-
-  let data;
+  const entryId = typeof req.query.entryId === 'string' ? req.query.entryId : undefined;
   try {
-    data = await readJson(entriesFile(req.user.id), []);
-  } catch {
-    return res.status(500).send('Malformed data file');
+    const result = store.removeFile(req.user.id, name, entryId);
+    res.status(result.success ? 200 : 409).json(result);
+  } catch (e) {
+    console.error('Deleting file failed:', e);
+    res.status(500).send('Error deleting file');
   }
-
-  if (entryId) {
-    const entry = data.find((x) => x.id === entryId);
-    if (entry && Array.isArray(entry.files)) {
-      entry.files = entry.files.filter((f) => f !== name);
-      try {
-        await writeJsonAtomic(entriesFile(req.user.id), data);
-      } catch {
-        return res.status(500).send('Error updating data file');
-      }
-    }
-  }
-
-  const stillReferenced = data.some((x) => Array.isArray(x.files) && x.files.includes(name));
-  if (!fs.existsSync(filePath)) {
-    return res.json({ success: true, deleted: false, reason: 'file-not-found', stillReferenced });
-  }
-  if (stillReferenced) return res.status(409).json({ success: false, reason: 'still-referenced' });
-
-  fs.unlink(filePath, (err) => {
-    if (err) return res.status(500).send('Error deleting file');
-    res.json({ success: true, deleted: true });
-  });
 });
 
 // Multer / other errors
 app.use((err, req, res, next) => {
   if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'File too large (10 MB max)' });
+  if (err instanceof CorruptDataError) {
+    console.error('Stored data failed its integrity check:', err.message);
+    return res.status(500).json({ error: 'Stored data failed its integrity check. Restore from a backup.' });
+  }
   console.error(err);
   res.status(500).json({ error: 'Server error' });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
+const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`Internship Ledger running on http://0.0.0.0:${PORT}`);
-  console.log(`Data directory: ${DATA_DIR} | users: ${users.length} | sign-ups: ${signupOpen() ? 'open' : 'closed'}`);
+  console.log(`Data directory: ${DATA_DIR} | database: ledger.db (${store.journalMode}) | users: ${store.countUsers()} | sign-ups: ${signupOpen() ? 'open' : 'closed'}`);
 });
+
+// Docker sends SIGTERM on `docker stop`: finish in-flight requests, then close the database cleanly.
+function shutdown() {
+  server.close(() => {
+    store.close();
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

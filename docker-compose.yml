@@ -4,7 +4,7 @@ services:
     container_name: intern-ledger
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "8080:3000"
     environment:
       # Leave SESSION_SECRET empty and one is generated and stored in ./data
       SESSION_SECRET: ${SESSION_SECRET:-}
@@ -13,5 +13,8 @@ services:
       # Set both to true when served over HTTPS through a reverse proxy
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       TRUST_PROXY: ${TRUST_PROXY:-false}
+      # DELETE keeps everything in the single file data/ledger.db. WAL is faster but adds -wal/-shm files
+      # and can misbehave on Docker Desktop (Windows/macOS) bind mounts.
+      SQLITE_JOURNAL_MODE: ${SQLITE_JOURNAL_MODE:-DELETE}
     volumes:
       - ./data:/data

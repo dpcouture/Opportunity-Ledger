@@ -10,10 +10,11 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-COPY server.js ./
+COPY server.js db.js codec.js ./
+COPY tools ./tools
 COPY public ./public
 
-# /data holds users, entries and uploaded files; mount a volume here
+# /data holds the SQLite database (ledger.db); mount a volume here
 RUN mkdir -p /data && chown -R node:node /data /app
 USER node
 VOLUME /data

@@ -48,7 +48,7 @@ for someone else's service. You open it in any web browser on your network.
 |---|---|---|
 | Backend (server) | Node.js + Express 5 | The program that stays running, handles logins, and reads/writes your data |
 | Frontend (what you see) | Plain HTML, CSS, JavaScript | The web pages. No framework, no build step |
-| Storage | JSON files on disk | No database. Your data is ordinary text files |
+| Storage | SQLite database (`data/ledger.db`) | One file holds every account, application and uploaded file. Entries and uploads are stored compressed (Brotli) with a checksum, and can be exported back to plain files at any time |
 | Packaging | Docker (recommended) | Bundles the app so it runs the same everywhere |
 | Digest | Python 3 script + ntfy.sh | Optional daily phone notification |
 
@@ -80,6 +80,9 @@ for someone else's service. You open it in any web browser on your network.
 ```text
 internship-ledger/
 ├── server.js             ← The backend. Logins, saving data, file uploads. (the "brain")
+├── db.js                 ← Database layer: tables, queries, and the one-time import of old JSON data
+├── codec.js              ← Compression + checksums for stored entries and files
+├── tools/ledger-tool.js  ← Maintenance commands: stats, verify, export, backup, password reset
 ├── package.json          ← Lists the app's libraries and the `npm start` command
 ├── package-lock.json     ← Exact library versions. Commit it; don't edit or delete it
 ├── Dockerfile            ← Recipe for building the container image
@@ -130,15 +133,15 @@ internship-ledger/
  │               /api/upload, /data/<file>, /api/files/<file>       │
  └───────────────────────────────┬──────────────────────────────────┘
                                  ▼
-                        data/  (JSON files + uploads)
+                        data/ledger.db  (SQLite)
 ```
 
 Key design ideas:
 
 - **Everything after the login wall requires a session.** Not logged in → API calls get `401`, page visits redirect to `/login.html`.
 - **Only the `public/` folder is served to browsers.** Your server code and `data/` aren't reachable by URL.
-- **Each user is isolated.** Every request looks up the logged-in user's ID and only touches `data/u/<that-id>/`.
-- **No database.** The server reads/writes JSON files. Writes are "atomic" (write a temp file, then rename it) so a crash mid-save can't leave a half-written file.
+- **Each user is isolated.** Every database query is filtered by the logged-in user's ID, so one user can never read another's entries or files.
+- **One SQLite database.** `data/ledger.db` holds users, entries and uploaded files. Every save is a database *transaction*: it either fully happens or not at all, so a crash mid-save can't leave half-written data. Entries and files are stored **compressed** and are decompressed (and checksum-verified) when read.
 
 ### 4.2 Follow one click: "Log it"
 
@@ -146,7 +149,7 @@ Key design ideas:
 2. `script.js` → `addEntry('applied')` builds an entry object (ID, company, role, today's date, empty fields).
 3. The entry is added to the **front** of the in-memory `entries` array.
 4. `saveEntries()` copies the whole array into your browser's `localStorage` (a backup), then `POST`s it to `/api/entries`.
-5. `server.js` checks you're logged in, then overwrites `data/u/<your-id>/entries.json` with the array it received.
+5. `server.js` checks you're logged in, then replaces your rows in the `entries` table with the array it received (only entries that actually changed are re-compressed and rewritten).
 6. The page re-renders the list.
 
 > **Important mental model:** the browser holds the *whole list* and sends the *whole list* back on every change.
@@ -155,7 +158,7 @@ Key design ideas:
 ### 4.3 Follow a login
 
 1. First ever visit → `login.html` asks `/api/auth/status`. No users exist → it shows **Create your account**.
-2. Submit → `POST /api/auth/register` validates the username (3–32 chars: letters, numbers, `.` `_` `-`) and password (8–200 chars), stores a bcrypt hash in `data/users.json`, creates your folder, and logs you in.
+2. Submit → `POST /api/auth/register` validates the username (3–32 chars: letters, numbers, `.` `_` `-`) and password (8–200 chars), stores a bcrypt hash in the `users` table, and logs you in.
 3. Login sets a signed cookie named `ledger_session`, valid for **30 days**.
 4. **Sign-ups close after the first account** unless `ALLOW_SIGNUP=true`.
 5. Login/register are **rate-limited** to 15 attempts per 15 minutes per IP address.
@@ -244,17 +247,24 @@ Expand a row → **Upload file** (max 10 MB). Files are stored per-user, with a 
 
 ```text
 data/
-├── users.json                     # usernames + bcrypt password hashes + user IDs
+├── ledger.db                      # EVERYTHING: users, applications, uploaded files
 ├── .session_secret                # auto-generated cookie-signing key (if SESSION_SECRET unset)
-└── u/
-    └── <user-id>/                 # a long random ID, e.g. ab51eb72-a398-4db1-...
-        ├── entries.json           # that user's applications
-        └── files/                 # that user's uploads
+└── legacy-json/                   # only after upgrading: your old JSON files, kept as a safety net
 ```
 
-> **Back up the `data/` folder and you've backed up everything.** To find which `<user-id>` is yours, open `data/users.json`.
+> **Back up `data/ledger.db` and you've backed up everything** (see [9.2](#92-back-up-and-restore)).
 
-**Will your data survive a container crash?** Yes, normally. Docker stores the app's data in the host machine's `./data` folder, separate from the container, so restarting, removing, or rebuilding the container does not erase it. The server writes JSON files atomically, which helps prevent a crash during a write from leaving a partially written file. However, an edit that had not finished saving when the crash happened may be lost; a crash or failure of the host machine or its disk can also lose data. Keep regular backups of `data/` somewhere else.
+**What's inside the database**
+
+| Table | One row per | Notes |
+|---|---|---|
+| `users` | account | username, bcrypt hash |
+| `entries` | application | The full entry is a compressed JSON blob (`data`). `company`, `role`, `status`, `deadline` are also kept as plain columns so you can query them with SQL |
+| `files` | uploaded file | Compressed bytes (`data`), original size, SHA-256 of the original |
+
+**Compression is reversible.** Every blob records its codec (`br` = Brotli, or `none`), its original size and the SHA-256 of the original bytes. Reading a blob decompresses it and checks both; if anything doesn't match, the server refuses to serve it instead of handing you damaged data. Files that are already compressed (JPEG, PNG, DOCX, ZIP, ...) and tiny values are stored as-is (`none`) because compressing them would not help. `node tools/ledger-tool.js export-json <dir>` writes everything back out as plain, uncompressed `users.json`, `entries.json` and original files.
+
+**Will your data survive a container crash?** Yes, normally. The database lives in the host's `./data` folder, separate from the container, so restarting or rebuilding the container does not erase it, and SQLite's journal rolls back any half-finished write after a crash. An edit that had not finished saving when the crash happened may be lost, and a failure of the host's disk can lose everything. Keep regular backups somewhere else.
 
 ### One entry in `entries.json`
 
@@ -287,9 +297,9 @@ data/
 | `id` | `e` + timestamp + random | Created by the browser; used to find the entry. The timestamp part is used by the calendar's date workaround. |
 | `status` | one of the keys in §5.2 | |
 | All dates | `YYYY-MM-DD` text | Empty string = not set |
-| `files` | list of stored filenames | Must match files in `files/` |
+| `files` | list of stored filenames | Must match names in the `files` table |
 
-You can safely open and edit these JSON files by hand while the server is **stopped** (or right after a backup). One misplaced comma makes the file unreadable and the list will fail to load, so keep a backup first.
+You can't open `ledger.db` in a text editor, but you can inspect it with any SQLite tool (e.g. `sqlite3 data/ledger.db "SELECT company, role, status, deadline FROM entries"`) or dump a user's entries as plain JSON with `export-entries` (see 9.9). Avoid editing the database by hand while the server is running; take a backup first.
 
 ---
 
@@ -380,9 +390,13 @@ After editing `.env` or `docker-compose.yml`, apply changes with `docker compose
 
 Turn on `TRUST_PROXY` when you use a proxy. Otherwise the app sees every visitor as the proxy's address, and the login rate limit (15 tries per 15 minutes) is shared by *everyone*.
 
-### Upgrading from the old single-user version
+### Upgrading from the JSON version (users.json, entries.json)
 
-Copy your old `data/` folder (containing `data.json` and uploaded files) next to `docker-compose.yml` **before the first start**, then create your account. The first account adopts the old data automatically (files whose names start with digits and a dash are moved into your folder).
+Nothing to do by hand. Rebuild and start (`docker compose up -d --build`). On first start the server sees `data/users.json` and `data/u/<id>/...`, imports every user, entry and uploaded file into `data/ledger.db` in **one transaction** (all or nothing), logs a summary, then moves the old files to `data/legacy-json/`. Your passwords and logins keep working. If an old `entries.json` is damaged, the server refuses to start and changes nothing, so you can fix the file and retry. Once you've checked everything in the app, you can delete `data/legacy-json/`. Run `docker compose exec ledger node tools/ledger-tool.js verify` to double-check the import.
+
+### Upgrading from the very old single-user version
+
+Copy your old `data/` folder (containing `data.json` and uploaded files) next to `docker-compose.yml` **before the first start**, then create your account. The first account adopts the old data automatically (files whose names start with digits and a dash are imported into your account), and the originals are moved to `data/legacy-json/single-user/`.
 
 ---
 
@@ -408,18 +422,23 @@ python3 -m pip install requests
 openssl rand -hex 16     # use the output as your topic
 ```
 
-**3. Find your entries file:** `data/u/<your-user-id>/entries.json` (the ID is in `data/users.json`).
+**3. Export your entries to a plain file** (the digest script reads JSON, not the database):
+
+```bash
+docker compose exec ledger node tools/ledger-tool.js export-entries <your-username> /data/entries-export.json
+# the file appears on the host as ./data/entries-export.json
+```
 
 **4. Test it by hand:**
 
 ```bash
-LEDGER_ENTRIES_FILE=./data/u/<user-id>/entries.json NTFY_TOPIC=your-long-random-topic python3 supervise.py
+LEDGER_ENTRIES_FILE=./data/entries-export.json NTFY_TOPIC=your-long-random-topic python3 supervise.py
 ```
 
 **5. Schedule it** with cron (`crontab -e`), e.g. every day at 8:00:
 
 ```cron
-0 8 * * * cd /home/pi/internship-ledger && LEDGER_ENTRIES_FILE=/home/pi/internship-ledger/data/u/<user-id>/entries.json NTFY_TOPIC=your-long-random-topic /usr/bin/python3 supervise.py >> /home/pi/ledger-digest.log 2>&1
+0 8 * * * cd /home/pi/internship-ledger && docker compose exec -T ledger node tools/ledger-tool.js export-entries <your-username> /data/entries-export.json && LEDGER_ENTRIES_FILE=/home/pi/internship-ledger/data/entries-export.json NTFY_TOPIC=your-long-random-topic /usr/bin/python3 supervise.py >> /home/pi/ledger-digest.log 2>&1
 ```
 
 > If you forget to set `NTFY_TOPIC`, it uses the placeholder `change-me-to-a-long-random-topic`, which is a **public, guessable** topic. Always set your own.
@@ -465,17 +484,26 @@ The startup log line tells you how many users exist and whether sign-ups are ope
 ### 9.2 Back up and restore
 
 ```bash
-# Back up (safe while running; saves are atomic)
-tar czf ledger-backup-$(date +%F).tar.gz data
+# Back up while the app is running (consistent snapshot of the whole database)
+mkdir -p data/backups
+docker compose exec ledger node tools/ledger-tool.js backup /data/backups/ledger-$(date +%F).db
+
+# Or stop the app and copy the file: cp data/ledger.db somewhere-safe/
 
 # Restore
 docker compose down
-rm -rf data
-tar xzf ledger-backup-2026-12-01.tar.gz
+cp data/backups/ledger-2026-12-01.db data/ledger.db
 docker compose up -d
 ```
 
-Keep backups **off the machine** (USB stick, another computer, cloud storage). An SD card in a Raspberry Pi *will* eventually fail.
+Keep backups **off the machine** (USB stick, another computer, cloud storage). An SD card in a Raspberry Pi *will* eventually fail. Don't back up by copying `ledger.db` while the app is running if you enabled `SQLITE_JOURNAL_MODE=WAL`; use the `backup` command instead.
+
+**Check that your data is healthy** (decompresses everything and verifies every checksum):
+
+```bash
+docker compose exec ledger node tools/ledger-tool.js verify
+docker compose exec ledger node tools/ledger-tool.js stats     # sizes and how much compression saved
+```
 
 ### 9.3 Update the app after changing code
 
@@ -483,7 +511,7 @@ Keep backups **off the machine** (USB stick, another computer, cloud storage). A
 docker compose up -d --build
 ```
 
-The `public/` files and `server.js` are **copied into the image at build time**, so editing them on disk does nothing in Docker until you rebuild. After a rebuild, hard-refresh your browser (`Ctrl+Shift+R`) so it doesn't use a cached `script.js`.
+The `public/` files, `server.js`, `db.js`, `codec.js` and `tools/` are **copied into the image at build time**, so editing them on disk does nothing in Docker until you rebuild. After a rebuild, hard-refresh your browser (`Ctrl+Shift+R`) so it doesn't use a cached `script.js`.
 
 ### 9.4 Add another user
 
@@ -493,28 +521,23 @@ The `public/` files and `server.js` are **copied into the image at build time**,
 
 ### 9.5 Reset a forgotten password
 
-There's no "forgot password" button. You replace the stored hash by hand:
+There's no "forgot password" button. Set a new password from the command line (no restart needed):
 
 ```bash
-# 1. Make a bcrypt hash for the new password
-docker compose exec ledger node -e "console.log(require('bcryptjs').hashSync('NEW-PASSWORD-HERE',12))"
-
-# 2. Edit data/users.json: paste the output over that user's "hash" value (keep the quotes)
-sudo nano data/users.json
-
-# 3. Restart. Users are loaded into memory at startup, so this step is required
-docker compose restart
+docker compose exec -e NEW_PASSWORD='new-password-here' ledger node tools/ledger-tool.js set-password <username>
 ```
-
-(`sudo` is needed on Linux because the container owns `data/` as user 1000.)
 
 ### 9.6 Remove a user
 
-Delete their object from `data/users.json`, restart, and optionally delete `data/u/<their-id>/`.
+```bash
+docker compose exec ledger node tools/ledger-tool.js delete-user <username> --yes
+```
+
+This permanently deletes the account **and all of its entries and uploaded files**.
 
 ### 9.7 Clean up orphaned files
 
-Deleting an *entry* does **not** delete its uploaded files (only the **Remove** button next to a file does). Orphans pile up in `data/u/<id>/files/`. Delete files you no longer need by hand; compare against the `files` lists in `entries.json`.
+Deleting an *entry* does **not** delete its uploaded files (only the **Remove** button next to a file does). Orphans stay in the `files` table. They are compressed, so they cost little; to see what a user has stored, `sqlite3 data/ledger.db "SELECT user_id, name, raw_size FROM files"`.
 
 ### 9.8 Keep dependencies healthy
 
@@ -525,6 +548,20 @@ npm update          # update within allowed ranges, then rebuild Docker and test
 ```
 
 The Docker build uses `npm ci`, which **requires** `package-lock.json` to match `package.json`. If you edit `package.json`, run `npm install` first so the lock file updates.
+
+---
+
+### 9.9 Get your data back out (export)
+
+```bash
+# Everything, as plain files in the OLD JSON layout (users.json, u/<id>/entries.json, u/<id>/files/...)
+docker compose exec ledger node tools/ledger-tool.js export-json /data/export
+
+# One user's entries as a single JSON file (for supervise.py)
+docker compose exec ledger node tools/ledger-tool.js export-entries <username> /data/entries.json
+```
+
+Exports are fully decompressed and checksum-verified while they are written, and the result is byte-identical to what you uploaded.
 
 ---
 
@@ -565,8 +602,7 @@ npm start               # http://localhost:3000, data in ./data
 | Section | Approx. lines | What's there |
 |---|---|---|
 | Config | 11–36 | Environment variables, session secret |
-| Storage helpers | 38–54 | `writeJsonAtomic`, `readJson` |
-| Users | 56–86 | Load users, per-user folders, legacy-data adoption |
+| Storage | 38–50 | Opens the database (`openStore`); the real work is in `db.js` (tables, queries, JSON import) and `codec.js` (compression) |
 | App + session | 88–121 | Express setup, cookie session, security headers, rate limiter |
 | Auth routes | 123–177 | status / me / register / login / logout |
 | Login wall | 179–199 | `requireAuth`, static file serving |
@@ -657,7 +693,10 @@ I tested this change on a copy: both alerts then appear correctly.
 | Edits don't appear after changing `script.js` in Docker | You must rebuild: `docker compose up -d --build`, then hard-refresh the browser. |
 | Calendar says "Could not load data from /api/entries" | The server isn't running, or you opened `calendar.html` as a local file. Open it through the server (`http://…:3000/calendar.html`). |
 | "File too large (10 MB max)" | Upload limit; shrink the file or raise `fileSize` in `server.js`. |
-| List fails to load / shows empty after hand-editing | Broken JSON in `entries.json`. Validate it (e.g. paste into a JSON validator) or restore from backup. |
+| "Stored data failed its integrity check" / a file won't open | A stored blob no longer matches its checksum. Run `ledger-tool.js verify` to see which one, then restore from backup (see 9.2). |
+| Server exits at startup with "Could not import the old JSON data" | An old `users.json` or `entries.json` is not valid JSON. Nothing was imported or moved; fix or restore that file and start again. |
+| `ERR_UNKNOWN_BUILTIN_MODULE: node:sqlite` when running without Docker | Node is too old. Use Node 22.13 or newer. |
+| `database is locked` or disk I/O errors on Windows/macOS Docker Desktop | Keep `SQLITE_JOURNAL_MODE=DELETE` (the default); WAL mode is unreliable on those bind mounts. |
 | Digest script: `ModuleNotFoundError: requests` | Install it (§8.1 step 1). |
 | Digest script: `TypeError … NoneType` | An applied entry has a blank date (§11, bug 2). |
 | No digest notification arrives | Check the topic names match exactly in the phone app and the command; check `ledger-digest.log`; the machine needs internet access. |
@@ -677,8 +716,11 @@ docker compose logs -f ledger         # live logs
 docker compose restart                # restart
 docker compose down                   # stop + remove container (data is kept)
 
-# --- Backup ---
-tar czf ledger-backup-$(date +%F).tar.gz data
+# --- Backup / check / export ---
+docker compose exec ledger node tools/ledger-tool.js backup /data/backups/ledger-$(date +%F).db
+docker compose exec ledger node tools/ledger-tool.js verify
+docker compose exec ledger node tools/ledger-tool.js stats
+docker compose exec ledger node tools/ledger-tool.js export-json /data/export
 
 # --- Without Docker ---
 npm install                           # install libraries
@@ -687,10 +729,10 @@ npm start                             # run on http://localhost:3000
 # --- Secrets / hashes ---
 openssl rand -hex 32                                         # SESSION_SECRET
 openssl rand -hex 16                                         # ntfy topic
-docker compose exec ledger node -e "console.log(require('bcryptjs').hashSync('PASSWORD',12))"
+docker compose exec -e NEW_PASSWORD='PASSWORD' ledger node tools/ledger-tool.js set-password <username>
 
 # --- Digest ---
-LEDGER_ENTRIES_FILE=./data/u/<user-id>/entries.json NTFY_TOPIC=<topic> python3 supervise.py
+LEDGER_ENTRIES_FILE=./data/entries-export.json NTFY_TOPIC=<topic> python3 supervise.py
 
 # --- Permissions ---
 sudo chown -R 1000:1000 data
